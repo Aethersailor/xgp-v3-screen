@@ -12,3 +12,5 @@ add_test(NAME modem COMMAND test_modem "${CMAKE_CURRENT_SOURCE_DIR}/modem_fixtur
 add_test(NAME modem_info COMMAND python3 -B -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}" -p test_modem_info.py)
 add_test(NAME uci_defaults COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/test_uci_defaults.sh"
     "${CMAKE_CURRENT_SOURCE_DIR}/../files/uci-defaults-xgp-screen")
+add_test(NAME init_service COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/test_init.sh"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../files/zz_xgp_screen.init")
