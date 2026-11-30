@@ -101,13 +101,7 @@ make package/luci-app-xgp-v3-screen/compile -j$(nproc)
 
 主包的架构为 `aarch64_generic`。简体中文语言包的架构为 `noarch`，依赖主包。
 
-GitHub Actions 在分支推送和拉取请求上运行回归测试。手动运行 **Build APK** 会在测试通过后使用 ImmortalWrt `rockchip/armv8` Snapshot SDK 构建主包和语言包。推送与 Makefile 版本一致的标签（例如 `v2.5-r2`）后，工作流会将两个 APK 和 `SHA256SUMS` 发布到 GitHub Release。
-
-在安装了 C/C++ 编译器、Make、CMake、curl、Python 3 和 libjson-c 开发包的 Linux 主机上，可从仓库根目录运行以下命令。脚本将锁定版本的 LVGL 和 OpenWrt 库下载到指定的构建目录，校验 SHA256，然后编译并运行回归测试。
-
-```sh
-sh tests/run.sh /tmp/xgp-screen-tests
-```
+GitHub Actions 使用 ImmortalWrt `rockchip/armv8` Snapshot SDK。手动运行 **Build APK** 可下载主包和语言包。推送与 Makefile 版本一致的标签（例如 `v2.5-r2`）后，工作流会将两个 APK 和 `SHA256SUMS` 发布到 GitHub Release。
 
 ### 4. 安装
 如果设备正在运行此前部署的 Lua 服务 `xgp-lcd`，先记录它的启用状态，然后停止并禁用它。确认旧进程已退出后再安装本包，安装时系统会尝试启动新服务。
@@ -128,7 +122,7 @@ apk add --allow-untrusted ./luci-i18n-xgp-v3-screen-zh-cn-2.5-r2.apk
 
 ## 配置文件
 
-在 LuCI 的「服务 → XGP 屏幕」中管理屏幕开关、页面轮播和流量统计。「保存」暂存配置，「保存并应用」提交配置并重载屏幕服务。单页停留时间填 `0` 时继承全局默认值。全局默认值必须大于 `0`，旧配置中的无效值按 5000 毫秒处理。
+在 LuCI 的「服务 → XGP 屏幕」中管理屏幕开关、页面轮播和流量统计。「保存」暂存配置，「保存并应用」提交配置并重载屏幕服务。单页停留时间填 `0` 时继承全局默认值。全局默认值也填 `0` 时，停留时间为 5000 毫秒。
 
 「帧率上限」可选 15、20、25 或 32 FPS，默认 32 FPS。实际帧率取决于切页效果和屏幕内容。
 

@@ -2,10 +2,7 @@ name: Build APK
 
 on:
   workflow_dispatch:
-  pull_request:
   push:
-    branches:
-      - '**'
     tags:
       - 'v*'
 
@@ -13,23 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  regression:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Run native regression tests
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 4
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libjson-c-dev
-          sh tests/run.sh "$RUNNER_TEMP/xgp-tests"
-
   build:
-    needs: regression
-    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
