@@ -1,77 +1,42 @@
 #!/bin/sh
-# 初始化默认配置
+# SPDX-License-Identifier: GPL-3.0-or-later
 
-uci -q get xgp_screen.main >/dev/null || {
-    uci set xgp_screen.main=screen
-    uci set xgp_screen.main.enabled='1'
-    uci set xgp_screen.main.backlight_percent='100'
-    uci set xgp_screen.main.schedule_mode='always'
-    uci set xgp_screen.main.max_fps='32'
-    uci set xgp_screen.main.scroll_type='slide_up'
-    uci set xgp_screen.main.default_delay='5000'
-    uci set xgp_screen.main.skip_boot='0'
-    uci set xgp_screen.main.skip_splash='0'
+# Keep an incomplete section out of the next migration attempt.
+changes=$(mktemp -d) || exit 1
+trap 'rm -f "$changes/xgp_screen"; rmdir "$changes"' EXIT
+
+migration_uci() {
+    uci -t "$changes" "$@"
 }
 
-uci -q get xgp_screen.system_info >/dev/null || {
-    uci set xgp_screen.system_info=page
-    uci set xgp_screen.system_info.enabled='1'
-    uci set xgp_screen.system_info.delay='5000'
-    uci set xgp_screen.system_info.order='1'
+ensure_section() {
+    local section="$1" type="$2" option
+    shift 2
+    migration_uci -q get "xgp_screen.$section" >/dev/null && return 0
+    migration_uci set "xgp_screen.$section=$type" || return 1
+    for option in "$@"; do
+        migration_uci set "xgp_screen.$section.$option" || return 1
+    done
 }
 
-uci -q get xgp_screen.system_status >/dev/null || {
-    uci set xgp_screen.system_status=page
-    uci set xgp_screen.system_status.enabled='1'
-    uci set xgp_screen.system_status.delay='5000'
-    uci set xgp_screen.system_status.order='2'
-}
+ensure_section main screen enabled=1 backlight_percent=100 schedule_mode=always max_fps=32 \
+    scroll_type=slide_up default_delay=5000 skip_boot=0 skip_splash=0 || exit 1
 
-uci -q get xgp_screen.network_info >/dev/null || {
-    uci set xgp_screen.network_info=page
-    uci set xgp_screen.network_info.enabled='1'
-    uci set xgp_screen.network_info.delay='5000'
-    uci set xgp_screen.network_info.order='3'
-}
+order=0
+for page in system_info system_status network_info modem_info modem_signal traffic; do
+    order=$((order + 1))
+    ensure_section "$page" page enabled=1 delay=5000 "order=$order" || exit 1
+done
 
-uci -q get xgp_screen.modem_info >/dev/null || {
-    uci set xgp_screen.modem_info=page
-    uci set xgp_screen.modem_info.enabled='1'
-    uci set xgp_screen.modem_info.delay='5000'
-    uci set xgp_screen.modem_info.order='4'
-}
-
-uci -q get xgp_screen.modem_signal >/dev/null || {
-    uci set xgp_screen.modem_signal=page
-    uci set xgp_screen.modem_signal.enabled='1'
-    uci set xgp_screen.modem_signal.delay='5000'
-    uci set xgp_screen.modem_signal.order='5'
-}
-
-uci -q get xgp_screen.traffic >/dev/null || {
-    uci set xgp_screen.traffic=page
-    uci set xgp_screen.traffic.enabled='1'
-    uci set xgp_screen.traffic.delay='5000'
-    uci set xgp_screen.traffic.order='6'
-}
-
-uci -q get xgp_screen.temperature >/dev/null || {
-    order=$(uci -q show xgp_screen | awk -F"'" '
+if ! migration_uci -q get xgp_screen.temperature >/dev/null; then
+    settings=$(migration_uci -q show xgp_screen) || exit 1
+    order=$(printf '%s\n' "$settings" | awk -F"'" '
         BEGIN { max = 6 }
         /^xgp_screen\.[^.]+\.order=/ && $2 ~ /^[0-9]+$/ && $2 + 0 > max { max = $2 + 0 }
         END { printf "%.0f", max < 2147483647 ? max + 1 : 2147483647 }
-    ')
-    uci set xgp_screen.temperature=page
-    uci set xgp_screen.temperature.enabled='1'
-    uci set xgp_screen.temperature.delay='5000'
-    uci set xgp_screen.temperature.order="$order"
-}
+    ') || exit 1
+    ensure_section temperature page enabled=1 delay=5000 "order=$order" || exit 1
+fi
 
-uci -q get xgp_screen.settings >/dev/null || {
-    uci set xgp_screen.settings=traffic
-    uci set xgp_screen.settings.reset='0'
-}
-
-uci commit xgp_screen
-
-exit 0
+ensure_section settings traffic reset=0 || exit 1
+migration_uci commit xgp_screen

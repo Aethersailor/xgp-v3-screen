@@ -13,6 +13,7 @@ extern "C" {
 extern lv_obj_t * ui_Traffic;
 extern lv_obj_t * ui_txtTraffic1;
 void ui_Traffic_screen_init(void);
+void ui_Traffic_flush(void);
 
 #ifdef __cplusplus
 } /*extern "C"*/

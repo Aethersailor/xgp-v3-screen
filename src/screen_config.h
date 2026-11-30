@@ -9,6 +9,7 @@
 
 #define MAX_PAGES 10
 #define DEFAULT_MAX_FPS 32
+#define DEFAULT_PAGE_DELAY 5000
 #define DEFAULT_BACKLIGHT_PERCENT 100
 #define CONFIG_FILE "/etc/config/xgp_screen"
 #define BRIGHTNESS_PATH "/sys/class/backlight/backlight/brightness"
@@ -76,7 +77,8 @@ typedef struct {
 extern screen_config_t g_screen_config;
 
 // 函数声明
-int load_screen_config(void);
+int load_screen_config(const char *path);
+bool clear_traffic_reset(void);
 const char* page_type_to_name(page_type_t type);
 page_type_t page_name_to_type(const char* name);
 scroll_type_t scroll_name_to_type(const char* name);

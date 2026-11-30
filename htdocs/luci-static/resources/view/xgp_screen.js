@@ -226,7 +226,7 @@ return view.extend({
 		o.load = loadKnownChoice;
 
 		o = s.option(form.Value, 'default_delay', _('Default page duration (ms)'));
-		o.datatype = 'and(uinteger,range(0,2147483647))';
+		o.datatype = 'and(uinteger,range(1,2147483647))';
 		o.default = '5000';
 		o.rmempty = false;
 

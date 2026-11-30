@@ -7,7 +7,9 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
-#include <unistd.h>
+#include <errno.h>
+#include <limits.h>
+#include <uci.h>
 
 // 全局配置实例
 screen_config_t g_screen_config;
@@ -26,7 +28,7 @@ void init_default_config(void)
     };
     g_screen_config.max_fps = DEFAULT_MAX_FPS;
     g_screen_config.scroll_type = SCROLL_TYPE_SLIDE_UP;
-    g_screen_config.default_delay = 5000;
+    g_screen_config.default_delay = DEFAULT_PAGE_DELAY;
     g_screen_config.skip_boot = false;
     g_screen_config.skip_splash = false;
 
@@ -34,7 +36,7 @@ void init_default_config(void)
     for (int i = 0; i < PAGE_COUNT; i++) {
         g_screen_config.pages[i].type = (page_type_t)i;
         g_screen_config.pages[i].enabled = i != PAGE_TEMPERATURE;
-        g_screen_config.pages[i].delay = 5000;
+        g_screen_config.pages[i].delay = DEFAULT_PAGE_DELAY;
         g_screen_config.pages[i].order = i + 1;
         g_screen_config.page_order[i] = (page_type_t)i;
     }
@@ -123,37 +125,27 @@ static int parse_clock_time(const char *value)
     return hour < 24 && minute < 60 ? hour * 60 + minute : -1;
 }
 
-// 去除字符串首尾空白
-static char* trim(char* str)
+static double parse_coordinate(const char *value, double limit)
 {
-    char* end;
-    while (isspace((unsigned char)*str)) str++;
-    if (*str == 0) return str;
-    end = str + strlen(str) - 1;
-    while (end > str && isspace((unsigned char)*end)) end--;
-    end[1] = '\0';
-    return str;
-}
-
-static double parse_coordinate(char *value, double limit)
-{
-    value = trim(value);
-    if (value[strspn(value, "+-0123456789.")] != '\0')
-        return NAN;
-
+    while (isspace((unsigned char)*value))
+        value++;
     char *end;
     const double degrees = strtod(value, &end);
-    return end != value && *end == '\0' && degrees >= -limit && degrees <= limit ? degrees : NAN;
+    if (end == value || end != value + strspn(value, "+-0123456789."))
+        return NAN;
+    while (isspace((unsigned char)*end))
+        end++;
+    return *end == '\0' && degrees >= -limit && degrees <= limit ? degrees : NAN;
 }
 
-// 去除引号
-static void strip_quotes(char* str)
+static int parse_integer(const char *value, int minimum, int fallback)
 {
-    size_t len = strlen(str);
-    if (len >= 2 && str[0] == '\'' && str[len-1] == '\'') {
-        memmove(str, str + 1, len - 2);
-        str[len - 2] = '\0';
-    }
+    char *end;
+    errno = 0;
+    const long number = strtol(value, &end, 10);
+    if (end == value || *end || errno == ERANGE || number < minimum || number > INT_MAX)
+        return fallback;
+    return (int)number;
 }
 
 // 比较页面order用于排序
@@ -182,135 +174,115 @@ static void recalculate_page_order(void)
           sizeof(page_type_t), compare_page_order);
 }
 
-// 解析UCI配置文件
-int load_screen_config(void)
+static const char *option_string(struct uci_section *section, const char *name)
 {
-    FILE *fp;
-    char line[256];
-    char current_section[64] = "";
-    char current_section_name[64] = "";
+    const char *value = uci_lookup_option_string(section->package->ctx, section, name);
+    return value ? value : "";
+}
 
-    init_default_config();
-
-    fp = fopen(CONFIG_FILE, "r");
-    if (fp == NULL) {
-        fprintf(stderr, "Warning: Config file %s not found, using defaults (enabled=%d)\n",
-                CONFIG_FILE, g_screen_config.enabled);
-        return 0;
-    }
-    
-    while (fgets(line, sizeof(line), fp) != NULL) {
-        char* trimmed = trim(line);
-        
-        // 跳过空行和注释
-        if (trimmed[0] == '\0' || trimmed[0] == '#') continue;
-        
-        // 检查是否是config行
-        if (strncmp(trimmed, "config ", 7) == 0) {
-            char type[64], name[64];
-            if (sscanf(trimmed, "config %63s '%63[^']'", type, name) >= 1) {
-                strcpy(current_section, type);
-                if (sscanf(trimmed, "config %63s '%63[^']'", type, name) == 2) {
-                    strcpy(current_section_name, name);
-                } else {
-                    current_section_name[0] = '\0';
-                }
-            }
-            continue;
-        }
-        
-        // 检查是否是option行
-        if (strncmp(trimmed, "option ", 7) == 0) {
-            char key[64], value[128];
-            if (sscanf(trimmed, "option %63s '%127[^']'", key, value) == 2 ||
-                sscanf(trimmed, "option %63s %127s", key, value) == 2) {
-                
-                strip_quotes(value);
-                
-                if (strcmp(current_section, "screen") == 0) {
-                    // 主屏幕配置
-                    if (strcmp(key, "enabled") == 0) {
-                        g_screen_config.enabled = (atoi(value) != 0);
-                    } else if (strcmp(key, "backlight_percent") == 0) {
-                        g_screen_config.backlight_percent = parse_backlight_percent(value);
-                    } else if (strcmp(key, "schedule_mode") == 0) {
-                        g_screen_config.schedule.mode = parse_schedule_mode(value);
-                    } else if (strcmp(key, "schedule_on") == 0) {
-                        g_screen_config.schedule.on_minute = parse_clock_time(value);
-                    } else if (strcmp(key, "schedule_off") == 0) {
-                        g_screen_config.schedule.off_minute = parse_clock_time(value);
-                    } else if (strcmp(key, "latitude") == 0) {
-                        g_screen_config.schedule.latitude = parse_coordinate(value, 90.0);
-                    } else if (strcmp(key, "longitude") == 0) {
-                        g_screen_config.schedule.longitude = parse_coordinate(value, 180.0);
-                    } else if (strcmp(key, "max_fps") == 0) {
-                        g_screen_config.max_fps = parse_max_fps(value);
-                    } else if (strcmp(key, "scroll_type") == 0) {
-                        g_screen_config.scroll_type = scroll_name_to_type(value);
-                    } else if (strcmp(key, "default_delay") == 0) {
-                        g_screen_config.default_delay = atoi(value);
-                    } else if (strcmp(key, "skip_boot") == 0) {
-                        g_screen_config.skip_boot = (atoi(value) != 0);
-                    } else if (strcmp(key, "skip_splash") == 0) {
-                        g_screen_config.skip_splash = (atoi(value) != 0);
-                    }
-                } else if (strcmp(current_section, "page") == 0) {
-                    // 页面配置
-                    page_type_t page_type = page_name_to_type(current_section_name);
-                    if (page_type < PAGE_COUNT) {
-                        if (strcmp(key, "enabled") == 0) {
-                            g_screen_config.pages[page_type].enabled = (atoi(value) != 0);
-                        } else if (strcmp(key, "delay") == 0) {
-                            g_screen_config.pages[page_type].delay = atoi(value);
-                        } else if (strcmp(key, "order") == 0) {
-                            g_screen_config.pages[page_type].order = atoi(value);
-                        }
-                    }
-                } else if (strcmp(current_section, "traffic") == 0) {
-                    // 流量监控配置
-                    if (strcmp(key, "reset") == 0) {
-                        g_screen_config.traffic.reset_flag = (atoi(value) != 0);
-                    }
-                }
-            }
-        }
-        
-        // 检查是否是list行 (流量接口列表)
-        if (strcmp(current_section, "traffic") == 0 && strncmp(trimmed, "list interfaces ", 16) == 0) {
-            char value[128];
-            if (sscanf(trimmed, "list interfaces '%127[^']'", value) == 1 ||
-                sscanf(trimmed, "list interfaces %127s", value) == 1) {
-                strip_quotes(value);
-                if (g_screen_config.traffic.interface_count < 16) {
-                    strncpy(g_screen_config.traffic.interfaces[g_screen_config.traffic.interface_count],
-                           value, 31);
-                    g_screen_config.traffic.interfaces[g_screen_config.traffic.interface_count][31] = '\0';
-                    g_screen_config.traffic.interface_count++;
-                }
-            }
-        }
-    }
-    
-    fclose(fp);
+static void read_screen_section(struct uci_section *section)
+{
+    g_screen_config.enabled = strcmp(option_string(section, "enabled"), "1") == 0;
+    g_screen_config.backlight_percent = parse_backlight_percent(option_string(section, "backlight_percent"));
+    g_screen_config.max_fps = parse_max_fps(option_string(section, "max_fps"));
+    g_screen_config.scroll_type = scroll_name_to_type(option_string(section, "scroll_type"));
+    g_screen_config.default_delay = parse_integer(option_string(section, "default_delay"), 1, DEFAULT_PAGE_DELAY);
+    g_screen_config.skip_boot = atoi(option_string(section, "skip_boot")) != 0;
+    g_screen_config.skip_splash = atoi(option_string(section, "skip_splash")) != 0;
 
     screen_schedule_t *schedule = &g_screen_config.schedule;
+    schedule->mode = parse_schedule_mode(option_string(section, "schedule_mode"));
+    schedule->on_minute = parse_clock_time(option_string(section, "schedule_on"));
+    schedule->off_minute = parse_clock_time(option_string(section, "schedule_off"));
+    schedule->latitude = parse_coordinate(option_string(section, "latitude"), 90.0);
+    schedule->longitude = parse_coordinate(option_string(section, "longitude"), 180.0);
     if ((schedule->mode == SCREEN_SCHEDULE_FIXED &&
          (schedule->on_minute < 0 || schedule->off_minute < 0 || schedule->on_minute == schedule->off_minute)) ||
-        (schedule->mode == SCREEN_SCHEDULE_SUN &&
-         (isnan(schedule->latitude) || isnan(schedule->longitude))))
+        (schedule->mode == SCREEN_SCHEDULE_SUN && (isnan(schedule->latitude) || isnan(schedule->longitude))))
         schedule->mode = SCREEN_SCHEDULE_INVALID;
-    
-    // 如果没有配置接口，使用默认值
-    if (g_screen_config.traffic.interface_count == 0) {
-        strcpy(g_screen_config.traffic.interfaces[0], "eth1");
-        strcpy(g_screen_config.traffic.interfaces[1], "wwan");
-        strcpy(g_screen_config.traffic.interfaces[2], "wan");
-        strcpy(g_screen_config.traffic.interfaces[3], "pppoe");
-        g_screen_config.traffic.interface_count = 4;
-    }
-    
-    // 重新计算页面顺序
-    recalculate_page_order();
+}
 
+static void read_page_section(struct uci_section *section)
+{
+    page_type_t type = page_name_to_type(section->e.name);
+    if (type == PAGE_COUNT)
+        return;
+    page_config_t *page = &g_screen_config.pages[type];
+    page->enabled = parse_integer(option_string(section, "enabled"), 0, page->enabled) != 0;
+    page->delay = parse_integer(option_string(section, "delay"), 0, page->delay);
+    page->order = parse_integer(option_string(section, "order"), INT_MIN, page->order);
+}
+
+static void add_interface(traffic_config_t *traffic, const char *name)
+{
+    if (*name && strlen(name) < sizeof(traffic->interfaces[0]) &&
+        traffic->interface_count < (int)(sizeof(traffic->interfaces) / sizeof(traffic->interfaces[0])))
+        strcpy(traffic->interfaces[traffic->interface_count++], name);
+}
+
+static void read_traffic_section(struct uci_section *section)
+{
+    traffic_config_t *traffic = &g_screen_config.traffic;
+    traffic->reset_flag = atoi(option_string(section, "reset")) != 0;
+
+    struct uci_option *interfaces = uci_lookup_option(section->package->ctx, section, "interfaces");
+    if (!interfaces)
+        return;
+    if (interfaces->type == UCI_TYPE_LIST) {
+        struct uci_element *item;
+        uci_foreach_element(&interfaces->v.list, item)
+            add_interface(traffic, item->name);
+    } else {
+        add_interface(traffic, interfaces->v.string);
+    }
+}
+
+int load_screen_config(const char *path)
+{
+    init_default_config();
+    struct uci_context *ctx = uci_alloc_context();
+    if (!ctx)
+        return -1;
+    struct uci_package *package = NULL;
+    /* Loading the absolute file path skips uncommitted UCI deltas. */
+    if (uci_load(ctx, path, &package) != UCI_OK) {
+        uci_perror(ctx, path);
+        uci_free_context(ctx);
+        return -1;
+    }
+
+    struct uci_element *item;
+    uci_foreach_element(&package->sections, item) {
+        struct uci_section *section = uci_to_section(item);
+        if (strcmp(section->type, "screen") == 0 && strcmp(item->name, "main") == 0)
+            read_screen_section(section);
+        else if (strcmp(section->type, "page") == 0)
+            read_page_section(section);
+        else if (strcmp(section->type, "traffic") == 0 && strcmp(item->name, "settings") == 0)
+            read_traffic_section(section);
+    }
+    uci_free_context(ctx);
+
+    if (!g_screen_config.traffic.interface_count) {
+        static const char *const defaults[] = {"eth1", "wwan", "wan", "pppoe"};
+        for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++)
+            add_interface(&g_screen_config.traffic, defaults[i]);
+    }
+    recalculate_page_order();
     return 0;
+}
+
+bool clear_traffic_reset(void)
+{
+    struct uci_context *ctx = uci_alloc_context();
+    if (!ctx)
+        return false;
+    struct uci_ptr ptr;
+    char setting[] = "xgp_screen.settings.reset=0";
+    const bool cleared = uci_lookup_ptr(ctx, &ptr, setting, false) == UCI_OK &&
+                         uci_set(ctx, &ptr) == UCI_OK && uci_commit(ctx, &ptr.p, false) == UCI_OK;
+    if (!cleared)
+        uci_perror(ctx, "clear traffic reset");
+    uci_free_context(ctx);
+    return cleared;
 }

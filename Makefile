@@ -2,9 +2,10 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-xgp-v3-screen
 PKG_VERSION:=2.5
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_BUILD_DEPENDS:=luci-base/host
 PKG_LICENSE:=GPL-3.0-only
+PKG_URL:=https://github.com/Aethersailor/xgp-v3-screen
 PKG_ZH_CN:=luci-i18n-xgp-v3-screen-zh-cn
 
 LVGL_COMMIT:=6ec2c47ceed51dd8872a48dd935aecc70fa01ffe
@@ -26,8 +27,7 @@ define Package/$(PKG_NAME)
 	SECTION:=utils
 	CATEGORY:=Utilities
 	TITLE:=NLnet XiGuaPi V3 TFT Screen
-	DEPENDS:=@TARGET_rockchip_armv8 +python3 +libpthread +libstdcpp +luci-base
-	URL:=https://github.com/zzzz0317/xgp-v3-screen
+	DEPENDS:=@TARGET_rockchip_armv8 +python3 +libpthread +libstdcpp +libuci +luci-base
 endef
 
 define Package/$(PKG_NAME)/description
@@ -75,6 +75,15 @@ define Package/$(PKG_NAME)/install
 	# UCI defaults
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/uci-defaults-xgp-screen $(1)/etc/uci-defaults/99-xgp-screen
+	$(INSTALL_DIR) $(1)/usr/share/doc/xgp-v3-screen/licenses
+	$(INSTALL_DATA) ./files/NOTICE $(1)/usr/share/doc/xgp-v3-screen/
+	$(INSTALL_DATA) ./LICENSE ./files/licenses/MiSans-license.pdf $(1)/usr/share/doc/xgp-v3-screen/licenses/
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/lvgl/LICENCE.txt $(1)/usr/share/doc/xgp-v3-screen/licenses/LVGL.txt
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/lvgl/src/stdlib/builtin/LICENSE_*.txt $(1)/usr/share/doc/xgp-v3-screen/licenses/
+	for license in $(PKG_BUILD_DIR)/lvgl/src/libs/*/LICENSE.txt; do \
+		component=$$$$(basename "$$$$(dirname "$$$$license")"); \
+		$(INSTALL_DATA) "$$$$license" "$(1)/usr/share/doc/xgp-v3-screen/licenses/$$$$component.txt"; \
+	done
 endef
 
 define Package/$(PKG_NAME)/postinst

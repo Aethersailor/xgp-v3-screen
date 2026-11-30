@@ -3,15 +3,14 @@
 
 #include "ui_Traffic.h"
 #include "../ui_helpers.h"
-#include "../../screen_config.h"
+#include "../../traffic_stats.h"
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
 
-// 流量统计状态文件（持久化存储）
 #define TRAFFIC_STATE_FILE "/etc/xgp_screen_traffic.dat"
+
+static traffic_stats_t traffic;
+static bool loaded;
+static bool reset_saved;
 
 lv_obj_t * ui_Traffic;
 lv_obj_t * ui_txtTraffic1;
@@ -25,15 +24,6 @@ static lv_obj_t * ui_txtTotalRx;
 static lv_obj_t * ui_valTotalRx;
 static lv_obj_t * ui_txtTotalTx;
 static lv_obj_t * ui_valTotalTx;
-
-// 流量统计结构
-typedef struct {
-    unsigned long long rx_bytes;
-    unsigned long long tx_bytes;
-    unsigned long long today_rx_bytes;
-    unsigned long long today_tx_bytes;
-    char date[16];  // 存储日期，用于判断是否跨天
-} traffic_stats_t;
 
 // 格式化流量显示
 static void format_traffic(unsigned long long bytes, char *buffer, size_t size)
@@ -49,190 +39,54 @@ static void format_traffic(unsigned long long bytes, char *buffer, size_t size)
     }
 }
 
-// 获取当前日期字符串
-static void get_current_date(char *date_str, size_t size)
+void ui_Traffic_flush(void)
 {
-    time_t now = time(NULL);
-    struct tm *tm_info = localtime(&now);
-    strftime(date_str, size, "%Y-%m-%d", tm_info);
+    if (traffic_stats_save(&traffic, TRAFFIC_STATE_FILE, lv_tick_get(), true) < 0)
+        perror("save traffic statistics");
+    traffic_stats_clear_baselines(&traffic);
 }
 
-// 读取WAN口流量
-static void read_wan_traffic(unsigned long long *rx_bytes, unsigned long long *tx_bytes)
-{
-    FILE *fp;
-    char line[256];
-    char iface[32];
-    unsigned long long rx, tx;
-    
-    *rx_bytes = 0;
-    *tx_bytes = 0;
-    
-    // 读取 /proc/net/dev
-    fp = fopen("/proc/net/dev", "r");
-    if (!fp) return;
-    
-    // 跳过前两行标题
-    fgets(line, sizeof(line), fp);
-    fgets(line, sizeof(line), fp);
-    
-    // 查找wan口或eth1
-    while (fgets(line, sizeof(line), fp)) {
-        if (sscanf(line, "%31[^:]:%llu %*u %*u %*u %*u %*u %*u %*u %llu",
-                   iface, &rx, &tx) == 3) {
-            // 去除接口名前的空格
-            char *iface_name = iface;
-            while (*iface_name == ' ') iface_name++;
-            
-            // 跳过loopback和lan接口
-            if (strncmp(iface_name, "lo", 2) == 0 ||
-                strncmp(iface_name, "br-lan", 6) == 0 ||
-                strncmp(iface_name, "eth0", 4) == 0 ||
-                strncmp(iface_name, "phy", 3) == 0) {
-                continue;
-            }
-            
-            // 检查是否在配置的接口列表中
-            for (int i = 0; i < g_screen_config.traffic.interface_count; i++) {
-                const char *configured_iface = g_screen_config.traffic.interfaces[i];
-                size_t len = strlen(configured_iface);
-                // 支持前缀匹配，例如配置"wwan"可以匹配"wwan0"、"wwan0_1"
-                if (strncmp(iface_name, configured_iface, len) == 0) {
-                    *rx_bytes += rx;
-                    *tx_bytes += tx;
-                    break;
-                }
-            }
-        }
-    }
-    
-    fclose(fp);
-}
-
-// 读取流量统计状态
-static void load_traffic_stats(traffic_stats_t *stats)
-{
-    // 检查是否需要清零
-    if (g_screen_config.traffic.reset_flag) {
-        printf("Traffic: Reset flag detected, clearing all statistics\n");
-        // 删除状态文件
-        unlink(TRAFFIC_STATE_FILE);
-        // 清除UCI中的清零标志
-        system("uci set xgp_screen.settings.reset='0' && uci commit xgp_screen");
-        // 重新加载配置使标志位生效
-        g_screen_config.traffic.reset_flag = false;
-        
-        // 初始化为0
-        stats->rx_bytes = 0;
-        stats->tx_bytes = 0;
-        stats->today_rx_bytes = 0;
-        stats->today_tx_bytes = 0;
-        get_current_date(stats->date, sizeof(stats->date));
-        return;
-    }
-    
-    FILE *fp = fopen(TRAFFIC_STATE_FILE, "r");
-    if (fp) {
-        fscanf(fp, "%llu %llu %llu %llu %15s",
-               &stats->rx_bytes, &stats->tx_bytes,
-               &stats->today_rx_bytes, &stats->today_tx_bytes,
-               stats->date);
-        fclose(fp);
-    } else {
-        // 首次运行，初始化
-        stats->rx_bytes = 0;
-        stats->tx_bytes = 0;
-        stats->today_rx_bytes = 0;
-        stats->today_tx_bytes = 0;
-        get_current_date(stats->date, sizeof(stats->date));
-    }
-}
-
-// 保存流量统计状态
-static void save_traffic_stats(const traffic_stats_t *stats)
-{
-    FILE *fp = fopen(TRAFFIC_STATE_FILE, "w");
-    if (fp) {
-        fprintf(fp, "%llu %llu %llu %llu %s\n",
-                stats->rx_bytes, stats->tx_bytes,
-                stats->today_rx_bytes, stats->today_tx_bytes,
-                stats->date);
-        fclose(fp);
-    }
-}
-
-// 更新流量显示
 static void update_traffic_display(void)
 {
-    static traffic_stats_t last_stats = {0};
-    static unsigned long long last_wan_rx = 0;
-    static unsigned long long last_wan_tx = 0;
-    static int first_run = 1;
-    
-    traffic_stats_t stats;
-    unsigned long long current_rx, current_tx;
+    uint32_t now_ms = lv_tick_get();
+    if (!loaded) {
+        if (traffic_stats_load(&traffic, TRAFFIC_STATE_FILE, now_ms) < 0) {
+            perror("load traffic statistics");
+            return;
+        }
+        loaded = true;
+    }
+
+    traffic_config_t *config = &g_screen_config.traffic;
+    if (!config->reset_flag)
+        reset_saved = false;
+    bool reset = config->reset_flag && !reset_saved;
+    if (reset)
+        traffic_stats_reset(&traffic);
+    if (traffic_stats_sample(&traffic, config, "/proc/net/dev", time(NULL)) < 0)
+        perror("sample traffic statistics");
+    if (traffic_stats_save(&traffic, TRAFFIC_STATE_FILE, now_ms, reset) < 0)
+        perror("save traffic statistics");
+    else if (config->reset_flag) {
+        // Retry UCI acknowledgement without discarding traffic since the saved reset.
+        reset_saved = !clear_traffic_reset();
+        config->reset_flag = reset_saved;
+    }
+
+    const traffic_totals_t *stats = &traffic.totals;
     char buffer[64];
-    char current_date[16];
-    
-    // 读取当前WAN流量
-    read_wan_traffic(&current_rx, &current_tx);
-    
-    // 加载历史统计
-    load_traffic_stats(&stats);
-    
-    // 获取当前日期
-    get_current_date(current_date, sizeof(current_date));
-    
-    // 检查是否跨天
-    if (strcmp(stats.date, current_date) != 0) {
-        // 新的一天，重置当日流量
-        stats.today_rx_bytes = 0;
-        stats.today_tx_bytes = 0;
-        strncpy(stats.date, current_date, sizeof(stats.date));
-        first_run = 1;  // 重置标志
-    }
-    
-    if (first_run) {
-        // 首次运行，记录初始值
-        last_wan_rx = current_rx;
-        last_wan_tx = current_tx;
-        first_run = 0;
-    } else {
-        // 计算增量（处理计数器重置的情况）
-        unsigned long long rx_delta = 0;
-        unsigned long long tx_delta = 0;
-        
-        if (current_rx >= last_wan_rx) {
-            rx_delta = current_rx - last_wan_rx;
-        }
-        if (current_tx >= last_wan_tx) {
-            tx_delta = current_tx - last_wan_tx;
-        }
-        
-        // 更新统计
-        stats.rx_bytes += rx_delta;
-        stats.tx_bytes += tx_delta;
-        stats.today_rx_bytes += rx_delta;
-        stats.today_tx_bytes += tx_delta;
-        
-        last_wan_rx = current_rx;
-        last_wan_tx = current_tx;
-    }
-    
-    // 保存状态
-    save_traffic_stats(&stats);
-    
+
     // 更新显示
-    format_traffic(stats.today_rx_bytes, buffer, sizeof(buffer));
+    format_traffic(stats->today_rx_bytes, buffer, sizeof(buffer));
     lv_label_set_text(ui_valTodayRx, buffer);
     
-    format_traffic(stats.today_tx_bytes, buffer, sizeof(buffer));
+    format_traffic(stats->today_tx_bytes, buffer, sizeof(buffer));
     lv_label_set_text(ui_valTodayTx, buffer);
     
-    format_traffic(stats.rx_bytes, buffer, sizeof(buffer));
+    format_traffic(stats->rx_bytes, buffer, sizeof(buffer));
     lv_label_set_text(ui_valTotalRx, buffer);
     
-    format_traffic(stats.tx_bytes, buffer, sizeof(buffer));
+    format_traffic(stats->tx_bytes, buffer, sizeof(buffer));
     lv_label_set_text(ui_valTotalTx, buffer);
 }
 

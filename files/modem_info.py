@@ -98,14 +98,19 @@ def get_modem_info():
             ['/usr/libexec/rpcd/modem_ctrl', 'call', 'info'],
             capture_output=True,
             text=True,
-            check=True
+            check=True,
+            timeout=8,
         )
         data = json.loads(result.stdout)
-    except (FileNotFoundError, subprocess.CalledProcessError, json.JSONDecodeError):
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return None
+    return format_qmodem_info(data)
+
+
+def format_qmodem_info(data):
     target_keys = {
         'revision', 'temperature', 'voltage', 'connect_status',
-        'SIM Status', 'sim_status', 'ISP', 'CQI UL', 'CQI DL', 'AMBR UL', 'AMBR DL', 'network_mode',
+        'SIM Status', 'sim_status', 'ISP', 'CQI', 'CQI UL', 'CQI DL', 'AMBR UL', 'AMBR DL', 'network_mode',
         "MMC", "MCC", "MNC" # https://github.com/FUjr/QModem/pull/66
     }
     
@@ -128,7 +133,7 @@ def get_modem_info():
     for d in data:
         if d["key"] in target_keys:
             result[d["key"]] = str(d["value"]).strip()
-        elif d["type"] == "progress_bar" and d["class"] == "Cell Information":
+        if d.get("type") == "progress_bar" and d.get("class") == "Cell Information":
             result_progress[str(d["key"]).replace(" ", "")] = {
                 "value": str(d["value"]),
                 "min_value": str(d["min_value"]),
@@ -161,7 +166,7 @@ def get_modem_info():
     if result.get('CQI UL', '') == "":
         result['CQI UL'] = "-"
     if result['CQI DL'] == "-" and result['CQI UL'] == "-":
-        result['CQI'] = default_unknown_value_relative_to_sim_status
+        result['CQI'] = result.get('CQI') or default_unknown_value_relative_to_sim_status
     else:
         result['CQI'] = f"DL {result.get('CQI DL')} UL {result.get('CQI UL')}"
         
@@ -205,4 +210,5 @@ def get_modem_info():
 
 if __name__ == '__main__':
     info = get_fm350_info() or get_modem_info()
-    print(info)
+    if info:
+        print(info)

@@ -3,21 +3,12 @@
 
 #include "screen_manager.h"
 #include "temperature_page.h"
+#include "modem.h"
 #include <stdio.h>
 
 #define SCREEN_TRANSITION_MS 300
 
 screen_manager_t g_screen_manager = {0};
-
-// 延迟更新页码的定时器回调
-static void update_page_number_timer_cb(lv_timer_t *timer)
-{
-    page_type_t page = (page_type_t)(intptr_t)lv_timer_get_user_data(timer);
-    screen_manager_update_page_number(page, 
-        g_screen_manager.current_page_index + 1, 
-        g_screen_config.enabled_page_count);
-    lv_timer_delete(timer);
-}
 
 // 获取页面对应的LVGL屏幕对象指针
 lv_obj_t** screen_manager_get_screen(page_type_t page)
@@ -41,8 +32,8 @@ void (*screen_manager_get_init_func(page_type_t page))(void)
         case PAGE_SYSTEM_INFO: return ui_SystemInfo_screen_init;
         case PAGE_SYSTEM_STATUS: return ui_SystemStatus_screen_init;
         case PAGE_NETWORK_INFO: return ui_NetworkInfo_screen_init;
-        case PAGE_MODEM_INFO: return ui_ModemInfo_screen_init;
-        case PAGE_MODEM_SIGNAL: return ui_ModemSignal_screen_init;
+        case PAGE_MODEM_INFO: return modem_info_page_init;
+        case PAGE_MODEM_SIGNAL: return modem_signal_page_init;
         case PAGE_TRAFFIC: return ui_Traffic_screen_init;
         case PAGE_TEMPERATURE: return temperature_page_init;
         default: return NULL;
@@ -103,8 +94,8 @@ void screen_manager_next(void)
 
         _ui_screen_change(screen, screen_manager_get_anim_type(), SCREEN_TRANSITION_MS, 0, init_func);
 
-        // 延迟更新页码显示 (等待页面初始化完成)
-        lv_timer_create(update_page_number_timer_cb, 50, (void*)(intptr_t)next_page);
+        screen_manager_update_page_number(next_page, g_screen_manager.current_page_index + 1,
+                                          g_screen_config.enabled_page_count);
     }
 }
 

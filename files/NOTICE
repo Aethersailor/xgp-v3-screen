@@ -1,0 +1,7 @@
+XGP V3 Screen incorporates LVGL, copyright (c) 2025 LVGL Kft.
+The LVGL MIT license and the notices for its bundled libraries are in licenses/.
+
+The display uses embedded MiSans fonts from Xiaomi Inc. MiSans is licensed
+under the MiSans Font Intellectual Property License Agreement. The original
+agreement is included in licenses/MiSans-license.pdf.
+https://hyperos.mi.com/font/download

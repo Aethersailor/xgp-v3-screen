@@ -8,9 +8,10 @@
 #include "screen_manager.h"
 #include "temperature_page.h"
 #include "gc9307_spi.h"
+#include "modem.h"
+#include "system_metrics.h"
 #include <signal.h>
 #include <unistd.h>
-#include <pthread.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,23 +54,6 @@ static void apply_frame_rate_limit(void)
     lv_timer_set_period(lv_display_get_refr_timer(lv_display_get_default()), period_ms);
     // Advance animations between display refreshes so the two timers don't skip a frame in phase.
     lv_timer_set_period(lv_anim_get_timer(), period_ms / 2);
-}
-
-void format_memory_size(long bytes, char *buffer)
-{
-    const double MiB = 1024 * 1024;
-    const double GiB = 1024 * 1024 * 1024;
-
-    if (bytes >= GiB)
-    {
-        double gib = bytes / GiB;
-        sprintf(buffer, "%.2fG", gib);
-    }
-    else
-    {
-        double mib = bytes / MiB;
-        sprintf(buffer, "%.2fM", mib);
-    }
 }
 
 bool extract_env_value(const char *line, const char *key, char *value, size_t value_size)
@@ -184,33 +168,6 @@ int read_os_release(char *pretty_name, size_t pretty_name_size,
     return 0;
 }
 
-int read_file_to_string(char *dest, size_t dest_size, const char *filename)
-{
-    if (dest == NULL || dest_size == 0 || filename == NULL)
-    {
-        return -1;
-    }
-
-    FILE *file = fopen(filename, "r");
-    if (file == NULL)
-    {
-        return -1;
-    }
-
-    size_t bytes_read = 0;
-    int c;
-
-    while (bytes_read < dest_size - 1 && (c = fgetc(file)) != EOF)
-    {
-        dest[bytes_read++] = (char)c;
-    }
-
-    dest[bytes_read] = '\0';
-
-    fclose(file);
-    return (int)bytes_read;
-}
-
 int get_interface_ipv4_address(const char *iface_name, char *ip_addr, size_t ip_addr_len)
 {
     int sockfd;
@@ -284,35 +241,13 @@ int get_first_wwan_ipv4_address(char *ip_addr, size_t ip_addr_len)
     return -1; // 没有找到有IP的wwan接口
 }
 
-int get_nf_conntrack_count()
-{
-    FILE *fp;
-    char command[] = "wc -l /proc/net/nf_conntrack 2>/dev/null";
-    char line[256];
-    int count = -1;
-    fp = popen(command, "r");
-    if (fp == NULL)
-    {
-        perror("popen failed");
-        return -1;
-    }
-    if (fgets(line, sizeof(line), fp) != NULL)
-    {
-        char *token = strtok(line, " ");
-        if (token != NULL)
-        {
-            count = atoi(token);
-        }
-    }
-    pclose(fp);
-    return count;
-}
-
+static char wan_ip[INET_ADDRSTRLEN + 1];
 static char lan_device[IFNAMSIZ + 1];
 static char modem_device[IFNAMSIZ + 1];
 
 static void update_network_devices(void)
 {
+    wan_ip[0] = '\0';
     lan_device[0] = '\0';
     modem_device[0] = '\0';
     FILE *fp = popen("/usr/zz/network_devices.sh", "r");
@@ -328,6 +263,8 @@ static void update_network_devices(void)
     {
         modem_device[strcspn(modem_device, "\n")] = '\0';
     }
+    if (fgets(wan_ip, sizeof(wan_ip), fp) != NULL)
+        wan_ip[strcspn(wan_ip, "\n")] = '\0';
     pclose(fp);
 }
 
@@ -357,11 +294,6 @@ static int count_arp_online(const char *device)
     return count;
 }
 
-static uint32_t update_modem_data_time_counter = 10;
-
-static long memory_total_bytes = 0;
-static char buf_memory_total_bytes[DEFAULT_VALUE_SIZE];
-
 static char buf_hostname[DEFAULT_VALUE_SIZE];
 static char buf_sys_version[DEFAULT_VALUE_SIZE];
 static char buf_build_id[DEFAULT_VALUE_SIZE];
@@ -371,248 +303,9 @@ static char buf_memory[DEFAULT_VALUE_SIZE];
 static char buf_uptime[DEFAULT_VALUE_SIZE];
 static char buf_local_time[DEFAULT_VALUE_SIZE];
 static char buf_modem_ip[DEFAULT_VALUE_SIZE];
-static char buf_wan_ip[DEFAULT_VALUE_SIZE];
 static char buf_lan_ip[DEFAULT_VALUE_SIZE];
 static char buf_active_connect[DEFAULT_VALUE_SIZE];
 static char buf_arp_count[DEFAULT_VALUE_SIZE];
-
-static char buf_modem_revision[DEFAULT_VALUE_SIZE];
-static char buf_modem_temperature[DEFAULT_VALUE_SIZE];
-static char buf_modem_voltage[DEFAULT_VALUE_SIZE];
-static char buf_modem_connect[DEFAULT_VALUE_SIZE];
-static char buf_modem_sim[DEFAULT_VALUE_SIZE];
-static char buf_modem_isp[DEFAULT_VALUE_SIZE];
-static const char *modem_radio_detail_label = "CQI: ";
-static char buf_modem_radio_detail[DEFAULT_VALUE_SIZE];
-static char buf_modem_ambr[DEFAULT_VALUE_SIZE];
-static char buf_modem_networkmode[DEFAULT_VALUE_SIZE];
-static char buf_modem_signal0name[DEFAULT_VALUE_SIZE];
-static int buf_modem_signal0value = 0;
-static int buf_modem_signal0min = 0;
-static int buf_modem_signal0max = 0;
-static char buf_modem_signal0unit[DEFAULT_VALUE_SIZE];
-static char buf_modem_signal1name[DEFAULT_VALUE_SIZE];
-static int buf_modem_signal1value = 0;
-static int buf_modem_signal1min = 0;
-static int buf_modem_signal1max = 0;
-static char buf_modem_signal1unit[DEFAULT_VALUE_SIZE];
-static char buf_modem_signal2name[DEFAULT_VALUE_SIZE];
-static int buf_modem_signal2value = 0;
-static int buf_modem_signal2min = 0;
-static int buf_modem_signal2max = 0;
-static char buf_modem_signal2unit[DEFAULT_VALUE_SIZE];
-
-void parse_modem_info()
-{
-    strcpy(buf_modem_revision, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_temperature, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_voltage, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_connect, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_sim, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_isp, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_radio_detail, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_ambr, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_networkmode, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_signal0name, UNKNOWN_VALUE_REPLACE_STRING);
-    buf_modem_signal0value = 0;
-    buf_modem_signal0min = 0;
-    buf_modem_signal0max = 0;
-    strcpy(buf_modem_signal0unit, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_signal1name, UNKNOWN_VALUE_REPLACE_STRING);
-    buf_modem_signal1value = 0;
-    buf_modem_signal1min = 0;
-    buf_modem_signal1max = 0;
-    strcpy(buf_modem_signal1unit, UNKNOWN_VALUE_REPLACE_STRING);
-    strcpy(buf_modem_signal2name, UNKNOWN_VALUE_REPLACE_STRING);
-    buf_modem_signal2value = 0;
-    buf_modem_signal2min = 0;
-    buf_modem_signal2max = 0;
-    strcpy(buf_modem_signal2unit, UNKNOWN_VALUE_REPLACE_STRING);
-    FILE *fp;
-    char line[256];
-    fp = popen("/usr/bin/python3 /usr/zz/modem_info.py", "r");
-    if (fp != NULL)
-    {
-        while (fgets(line, sizeof(line), fp) != NULL)
-        {
-            line[strcspn(line, "\n")] = 0;
-            char *key = strtok(line, ":");
-            char *value = strtok(NULL, ":");
-            if (key == NULL || value == NULL)
-            {
-                continue;
-            }
-            if (strcmp(key, "revision") == 0)
-            {
-                strncpy(buf_modem_revision, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "temperature") == 0)
-            {
-                strncpy(buf_modem_temperature, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "voltage") == 0)
-            {
-                strncpy(buf_modem_voltage, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "connect") == 0)
-            {
-                strncpy(buf_modem_connect, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "sim") == 0)
-            {
-                strncpy(buf_modem_sim, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "isp") == 0)
-            {
-                strncpy(buf_modem_isp, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "cqi") == 0 || strcmp(key, "band") == 0)
-            {
-                modem_radio_detail_label = strcmp(key, "band") == 0 ? "频段: " : "CQI: ";
-                strncpy(buf_modem_radio_detail, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "ambr") == 0)
-            {
-                strncpy(buf_modem_ambr, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "networkmode") == 0)
-            {
-                strncpy(buf_modem_networkmode, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal0name") == 0)
-            {
-                strncpy(buf_modem_signal0name, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal0value") == 0)
-            {
-                buf_modem_signal0value = atoi(value);
-            }
-            else if (strcmp(key, "signal0min") == 0)
-            {
-                buf_modem_signal0min = atoi(value);
-            }
-            else if (strcmp(key, "signal0max") == 0)
-            {
-                buf_modem_signal0max = atoi(value);
-            }
-            else if (strcmp(key, "signal0unit") == 0)
-            {
-                strncpy(buf_modem_signal0unit, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal1name") == 0)
-            {
-                strncpy(buf_modem_signal1name, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal1value") == 0)
-            {
-                buf_modem_signal1value = atoi(value);
-            }
-            else if (strcmp(key, "signal1min") == 0)
-            {
-                buf_modem_signal1min = atoi(value);
-            }
-            else if (strcmp(key, "signal1max") == 0)
-            {
-                buf_modem_signal1max = atoi(value);
-            }
-            else if (strcmp(key, "signal1unit") == 0)
-            {
-                strncpy(buf_modem_signal1unit, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal2name") == 0)
-            {
-                strncpy(buf_modem_signal2name, value, DEFAULT_VALUE_SIZE - 1);
-            }
-            else if (strcmp(key, "signal2value") == 0)
-            {
-                buf_modem_signal2value = atoi(value);
-            }
-            else if (strcmp(key, "signal2min") == 0)
-            {
-                buf_modem_signal2min = atoi(value);
-            }
-            else if (strcmp(key, "signal2max") == 0)
-            {
-                buf_modem_signal2max = atoi(value);
-            }
-            else if (strcmp(key, "signal2unit") == 0)
-            {
-                strncpy(buf_modem_signal2unit, value, DEFAULT_VALUE_SIZE - 1);
-            }
-        }
-        pclose(fp);
-    }
-
-    if (ui_valModemRev != NULL)
-    {
-        lv_label_set_text(ui_valModemRev, buf_modem_revision);
-    }
-    temperature_page_set_modem(buf_modem_temperature);
-    if (ui_valModemTempature != NULL)
-    {
-        lv_label_set_text(ui_valModemTempature, buf_modem_temperature);
-    }
-    if (ui_valModemVoltage != NULL)
-    {
-        lv_label_set_text(ui_valModemVoltage, buf_modem_voltage);
-    }
-    if (ui_valModemISP != NULL)
-    {
-        lv_label_set_text(ui_valModemISP, buf_modem_isp);
-    }
-    if (ui_valModemNetworkType != NULL)
-    {
-        lv_label_set_text(ui_valModemNetworkType, buf_modem_networkmode);
-    }
-    if (ui_txtModemCQI != NULL)
-    {
-        lv_label_set_text_static(ui_txtModemCQI, modem_radio_detail_label);
-        lv_label_set_text(ui_valModemCQI, buf_modem_radio_detail);
-    }
-    if (ui_valModemAmbr != NULL)
-    {
-        lv_label_set_text(ui_valModemAmbr, buf_modem_ambr);
-    }
-    if (ui_valModemSignalName1 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalName1, buf_modem_signal0name);
-    }
-    if (ui_valModemSignalValue1 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalValue1, buf_modem_signal0unit);
-    }
-    if (ui_valModemSignalBar1 != NULL)
-    {
-        lv_bar_set_range(ui_valModemSignalBar1, buf_modem_signal0min, buf_modem_signal0max);
-        lv_bar_set_value(ui_valModemSignalBar1, buf_modem_signal0value, LV_ANIM_OFF);
-    }
-    if (ui_valModemSignalName2 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalName2, buf_modem_signal1name);
-    }
-    if (ui_valModemSignalValue2 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalValue2, buf_modem_signal1unit);
-    }
-    if (ui_valModemSignalBar2 != NULL)
-    {
-        lv_bar_set_range(ui_valModemSignalBar2, buf_modem_signal1min, buf_modem_signal1max);
-        lv_bar_set_value(ui_valModemSignalBar2, buf_modem_signal1value, LV_ANIM_OFF);
-    }
-    if (ui_valModemSignalName3 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalName3, buf_modem_signal2name);
-    }
-    if (ui_valModemSignalValue3 != NULL)
-    {
-        lv_label_set_text(ui_valModemSignalValue3, buf_modem_signal2unit);
-    }
-    if (ui_valModemSignalBar3 != NULL)
-    {
-        lv_bar_set_range(ui_valModemSignalBar3, buf_modem_signal2min, buf_modem_signal2max);
-        lv_bar_set_value(ui_valModemSignalBar3, buf_modem_signal2value, LV_ANIM_OFF);
-    }
-}
 
 static void update_static_value(void)
 {
@@ -623,12 +316,8 @@ static void update_static_value(void)
     }
     else
     {
-        strcpy(buf_kernel_version, info.release);
+        snprintf(buf_kernel_version, sizeof(buf_kernel_version), "%.*s", (int)sizeof(buf_kernel_version) - 1, info.release);
     }
-    long pages = sysconf(_SC_PHYS_PAGES);
-    long page_size = sysconf(_SC_PAGE_SIZE);
-    memory_total_bytes = pages * page_size;
-    format_memory_size(memory_total_bytes, buf_memory_total_bytes);
 }
 
 static void update_screen_data(void)
@@ -653,49 +342,13 @@ static void update_screen_data(void)
     }
     if (ui_valLoadAvg != NULL)
     {
-        char tmp_load_avg[DEFAULT_VALUE_SIZE];
-        float avg_1, avg_5, avg_15;
-        read_file_to_string(tmp_load_avg, sizeof(tmp_load_avg), "/proc/loadavg");
-        if (sscanf(tmp_load_avg, "%f %f %f", &avg_1, &avg_5, &avg_15) != 3)
-        {
-            strcpy(buf_load_avg, UNKNOWN_VALUE_REPLACE_STRING);
-        }
-        else
-        {
-            snprintf(buf_load_avg, sizeof(buf_load_avg), "%.2f / %.2f / %.2f", avg_1, avg_5, avg_15);
-        }
+        format_load_average("/proc/loadavg", buf_load_avg, sizeof(buf_load_avg));
         lv_label_set_text(ui_valLoadAvg, buf_load_avg);
     }
     if (ui_valMemory != NULL)
     {
-        FILE *fp = fopen("/proc/meminfo", "r");
-        if (fp)
-        {
-            unsigned long memory_free_bytes = 0;
-            char line[256];
-            while (fgets(line, sizeof(line), fp))
-            {
-                if (strstr(line, "MemFree:"))
-                {
-                    sscanf(line, "MemFree: %lu kB", &memory_free_bytes);
-                    memory_free_bytes *= 1024;
-                    break;
-                }
-            }
-            unsigned long memory_used_bytes = memory_total_bytes - memory_free_bytes;
-            double usage_percent = (double)memory_used_bytes / memory_total_bytes * 100;
-            char buf_used_str[32];
-            format_memory_size(memory_used_bytes, buf_used_str);
-            snprintf(buf_memory, sizeof(buf_memory), "%s / %s (%.0f%%)",
-                     buf_used_str, buf_memory_total_bytes, usage_percent);
-            lv_label_set_text(ui_valMemory, buf_memory);
-        }
-        else
-        {
-            lv_label_set_text(ui_valMemory, UNKNOWN_VALUE_REPLACE_STRING);
-        }
-
-        fclose(fp);
+        format_memory_usage("/proc/meminfo", buf_memory, sizeof(buf_memory));
+        lv_label_set_text(ui_valMemory, buf_memory);
     }
     if (ui_valUptime != NULL)
     {
@@ -741,14 +394,7 @@ static void update_screen_data(void)
     }
     if (ui_valWanIp != NULL)
     {
-        if (get_interface_ipv4_address("eth1", buf_wan_ip, sizeof(buf_wan_ip)) == 0)
-        {
-            lv_label_set_text(ui_valWanIp, buf_wan_ip);
-        }
-        else
-        {
-            lv_label_set_text(ui_valWanIp, UNKNOWN_IP_REPLACE_STRING);
-        }
+        lv_label_set_text(ui_valWanIp, wan_ip[0] ? wan_ip : UNKNOWN_IP_REPLACE_STRING);
     }
     if (ui_valLanIp != NULL)
     {
@@ -761,9 +407,9 @@ static void update_screen_data(void)
             lv_label_set_text(ui_valLanIp, UNKNOWN_IP_REPLACE_STRING);
         }
     }
-    if (ui_valActiveConnect != NULL)
+    if (ui_valActiveConnect != NULL && lv_screen_active() == ui_NetworkInfo)
     {
-        snprintf(buf_active_connect, DEFAULT_VALUE_SIZE, "%d", get_nf_conntrack_count());
+        format_conntrack_count("/proc/sys/net/netfilter/nf_conntrack_count", buf_active_connect, sizeof(buf_active_connect));
         lv_label_set_text(ui_valActiveConnect, buf_active_connect);
     }
     if (ui_valArpCount != NULL)
@@ -779,12 +425,14 @@ static bool update_display_schedule(bool was_on)
     if (!display_on) {
         if (was_on) {
             gc9307_spi_blank();
+            modem_stop();
             screen_manager_stop();
         }
         return false;
     }
 
-    update_network_devices();
+    if (g_screen_config.pages[PAGE_NETWORK_INFO].enabled)
+        update_network_devices();
     if (!was_on) {
         screen_manager_start();
         update_screen_data();
@@ -796,7 +444,7 @@ static bool update_display_schedule(bool was_on)
 int main(void)
 {
     // 加载配置
-    load_screen_config();
+    load_screen_config(CONFIG_FILE);
 
     // 检查是否启用
     if (!g_screen_config.enabled) {
@@ -836,7 +484,7 @@ int main(void)
         if (now - last_config_check >= 10000)
         {
             last_config_check = now;
-            load_screen_config();
+            load_screen_config(CONFIG_FILE);
             if (!g_screen_config.enabled || g_screen_config.enabled_page_count == 0)
                 break;
             apply_frame_rate_limit();
@@ -856,17 +504,14 @@ int main(void)
         if (now - last_data_update >= 1000)
         {
             last_data_update = now;
-            update_modem_data_time_counter += 1;
+            modem_poll(now, "/usr/zz/modem_info.py");
             update_screen_data();
-        }
-        if (update_modem_data_time_counter >= 30)
-        {
-            update_modem_data_time_counter = 0;
-            parse_modem_info();
         }
     }
 
     // 清理并退出
+    modem_stop();
+    ui_Traffic_flush();
     screen_manager_stop();
     lv_screen_load(ui____initial_actions0);
     temperature_page_destroy();
