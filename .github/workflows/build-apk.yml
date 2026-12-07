@@ -125,3 +125,11 @@ jobs:
         run: |
           sha256sum --check SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes *.apk SHA256SUMS
+
+  notify-feed:
+    needs: release
+    uses: Aethersailor/openwrt-package-feed/.github/workflows/notify-feed.yml@b89d3cff99cb9392f9306f9315441b25fadf0981
+    with:
+      app_client_id: ${{ vars.FEED_DISPATCH_APP_CLIENT_ID }}
+    secrets:
+      app_private_key: ${{ secrets.FEED_DISPATCH_APP_PRIVATE_KEY }}
